@@ -85,7 +85,7 @@ jobs:
           fi
 
           fetch_release() {
-            curl -fsSL \
+            curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 15 \
               -H "Authorization: Bearer ${GH_TOKEN}" \
               -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/$1/releases/latest"
@@ -135,23 +135,43 @@ jobs:
           DISPLAY_ZIP_URL: ${{ steps.meta.outputs.display_zip_url }}
         run: |
           set -euo pipefail
-          mkdir -p /tmp/deps/uosc /tmp/deps/umpv /tmp/deps/alass /tmp/deps/display
+          mkdir -p /tmp/deps/uosc /tmp/deps/umpv /tmp/deps/alass /tmp/deps/display /tmp/deps/fonts
 
-          curl -fSL "${UOSC_ZIP_URL}" -o /tmp/deps/uosc.zip
+          download() {
+            local dest="$1"
+            shift
+            for url in "$@"; do
+              echo "Downloading ${dest} from ${url} ..."
+              if curl -fSL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 15 "${url}" -o "${dest}"; then
+                return 0
+              fi
+              echo "WARN: Failed to download from ${url}, trying fallback..."
+            done
+            echo "ERROR: All download sources failed for ${dest}"
+            return 1
+          }
+
+          download /tmp/deps/uosc.zip "${UOSC_ZIP_URL}"
           unzip -q /tmp/deps/uosc.zip "scripts/uosc/bin/ziggy-windows.exe" -d /tmp/deps/uosc
 
-          curl -fSL "${UMPV_ZIP_URL}" -o /tmp/deps/umpv.zip
+          download /tmp/deps/umpv.zip "${UMPV_ZIP_URL}"
           unzip -q /tmp/deps/umpv.zip -d /tmp/deps/umpv
 
-          curl -fSL "${ALASS_ZIP_URL}" -o /tmp/deps/alass.zip
+          download /tmp/deps/alass.zip "${ALASS_ZIP_URL}"
           unzip -q /tmp/deps/alass.zip -d /tmp/deps/alass
 
-          curl -fSL "${DISPLAY_ZIP_URL}" -o /tmp/deps/display.zip
+          download /tmp/deps/display.zip "${DISPLAY_ZIP_URL}"
           unzip -q /tmp/deps/display.zip -d /tmp/deps/display
 
-          mkdir -p /tmp/deps/fonts
-          curl -fSL "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTC/NotoSansCJK-Bold.ttc" -o /tmp/deps/fonts/NotoSansCJK-Bold.ttc
-          curl -fSL "https://github.com/notofonts/noto-cjk/raw/main/Serif/OTC/NotoSerifCJK-Bold.ttc" -o /tmp/deps/fonts/NotoSerifCJK-Bold.ttc
+          download /tmp/deps/fonts/NotoSansCJK-Bold.ttc \
+            "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTC/NotoSansCJK-Bold.ttc" \
+            "https://raw.githubusercontent.com/dyphire/mpv-config/master/fonts/NotoSansCJK-Bold.ttc" \
+            "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTC/NotoSansCJK-Bold.ttc"
+
+          download /tmp/deps/fonts/NotoSerifCJK-Bold.ttc \
+            "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Serif/OTC/NotoSerifCJK-Bold.ttc" \
+            "https://raw.githubusercontent.com/dyphire/mpv-config/master/fonts/NotoSerifCJK-Bold.ttc" \
+            "https://github.com/notofonts/noto-cjk/raw/main/Serif/OTC/NotoSerifCJK-Bold.ttc"
 
       - name: Assemble and pack Windows bundles
         env:
@@ -185,7 +205,7 @@ jobs:
             rm -rf "${STAGE}"
             mkdir -p "${STAGE}/portable_config"
 
-            curl -fSL "${MPV_URL}" -o "/tmp/mpv-${ARCH}.7z"
+            curl -fSL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 15 "${MPV_URL}" -o "/tmp/mpv-${ARCH}.7z"
             7z x -y "/tmp/mpv-${ARCH}.7z" -o"${STAGE}" > /dev/null
 
             # Optional FFmpeg binary
@@ -193,7 +213,7 @@ jobs:
               FFMPEG_URL=$(jq -r --arg a "${ARCH}" '.assets[] | select(.name | test("^ffmpeg-" + $a + "-.*\\.7z$")) | .browser_download_url' /tmp/mpv_release.json | head -n1)
               if [[ -n "${FFMPEG_URL}" ]]; then
                 mkdir -p "/tmp/ffmpeg-${ARCH}"
-                curl -fSL "${FFMPEG_URL}" -o "/tmp/ffmpeg-${ARCH}.7z"
+                curl -fSL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 15 "${FFMPEG_URL}" -o "/tmp/ffmpeg-${ARCH}.7z"
                 7z x -y "/tmp/ffmpeg-${ARCH}.7z" -o"/tmp/ffmpeg-${ARCH}" > /dev/null
                 FFMPEG_BIN=$(find "/tmp/ffmpeg-${ARCH}" -iname 'ffmpeg.exe' | head -n1)
                 if [[ -n "${FFMPEG_BIN}" ]]; then
