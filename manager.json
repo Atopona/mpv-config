@@ -98,6 +98,20 @@
     "dest":"~~/shaders/igv"
   },
   {
+    "git":"https://github.com/Artoriuz/glsl-chroma-from-luma-prediction",
+    "branch":"main",
+    "whitelist":"cfl_prediction%.glsl$",
+    "flatten_folders":true,
+    "dest":"~~/shaders/other"
+  },
+  {
+    "git":"https://github.com/Artoriuz/ArtCNN",
+    "branch":"main",
+    "whitelist":"/artcnn_c4f16%.glsl$|/artcnn_c4f32%.glsl$",
+    "flatten_folders":true,
+    "dest":"~~/shaders/ArtCNN"
+  },
+  {
     "git":"https://github.com/Artoriuz/glsl-joint-bilateral",
     "branch":"main",
     "whitelist":"jointbilateral%.glsl$",
@@ -111,8 +125,8 @@
   },
   {
     "git":"https://github.com/bloc97/Anime4K",
-    "whitelist":"%.md$|%.glsl$",
+    "whitelist":"anime4k_clamp_highlights%.glsl$|anime4k_restore_cnn_soft_m%.glsl$|anime4k_restore_cnn_soft_vl%.glsl$|anime4k_restore_cnn_soft_ul%.glsl$|anime4k_darken_hq%.glsl$|anime4k_thin_hq%.glsl$|anime4k_denoise_bilateral_mode%.glsl$|anime4k_deblur_dog%.glsl$|anime4k_upscale_cnn_x2_s%.glsl$",
     "blacklist":"tensorflow",
-    "dest":"~~/shaders/Anime4K"
+    "dest":"~~/shaders/Anime4K/glsl"
   }
 ]

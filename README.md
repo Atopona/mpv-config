@@ -43,14 +43,21 @@
   - `[HDR]` 移除会清空用户滤镜的 `vf=""`，恢复符合 BT.2408 标准的默认 `203 nits` 参考白，避免高光过曝（随时可按 `Ctrl+T` 在 100/203 间切换）。
   - `[Deband]` 修正条件为 8-bit SDR（`average-bpp <= 12` 且 `max-luma <= 203`），不再误触 10-bit / HDR 源并与 `[HDR]` 互相覆盖状态。
   - `[SDR-target]` / `[SDR-gamut]` 覆盖 `bt.1886` / `srgb` / `gamma2.2` 等全部 SDR 源。
-  - `[SD]` 排除超宽幅 1080p（如 1920×720）与专辑封面；`[video-sync]` 仅监测 `audio_speed_correction`，不再因手动倍速误触发；`[motion-sp]` 覆盖 2.39:1 2K 片源且仅在手动开启 `motion` 时生效。
+  - `[SD]` **默认关闭**（不自动劫持 ≤720p 视频覆盖主着色器；手动取消注释启用时已排除超宽幅 1080p 与专辑封面）；`[video-sync]` 仅监测 `audio_speed_correction`，不再因手动倍速误触发；`[motion-sp]` 覆盖 2.39:1 2K 片源且仅在手动开启 `motion` 时生效。
 
-### 2. 彻底修复杜比视界缩略图发绿与卡顿
+### 2. GLSL 着色器升级与瘦身
+- **引入新一代 `CfL_Prediction.glsl` 色度升频**：集成于全部主流着色器预设（替代旧的 `KrigBilateral`），利用亮度平面精准重建 4:2:0 色度边缘，画质更干净、开销更低且完美兼容 D3D11 / Vulkan（`Ctrl+1` 可随时开关）。
+- **默认预设升级为 `NNEDI3+` 并新增 `ArtCNN`**：
+  - 默认启用 `profile=NNEDI3+`（`CfL_Prediction` + `nnedi3-nns64-win8x4` + `SSimDownscaler`），边缘导向插值自然忠实、无 AI 涂抹与幻觉，兼顾真人影视与动画。
+  - 新增 `[ArtCNN]`（`ArtCNN_C4F16`，兼容 D3D11/Vulkan，`Alt+3` 快速切换）与 `[ArtCNN+]`（`ArtCNN_C4F32`，推荐 Vulkan）预设，并将旧 `[ravu-zoom]` 替换为轻量的 `[ravu-lite]`。
+- **着色器目录清理瘦身**：移除 57 个未引用或体积臃肿的旧变体与文档（如 `ravu-zoom` 8 MiB、`win8x6` 及未使用的 `Anime4K` 变体），`shaders/` 由 101 个文件（17.5 MiB）精简至 47 个文件（4.7 MiB）。
+
+### 3. 彻底修复杜比视界缩略图发绿与卡顿
 - **分流处理（[thumbfast.lua](scripts/thumbfast.lua) & [thumbz.lua](osc-style/ModernGlass/thumbz.lua)）**：
   - **DoVi Profile 7 / 8.1**（`colormatrix == "dolbyvision"` + `colorlevels == "limited"`，带标准 HDR10 基层）：走 GPU 硬解 + `scale` + `overlay-add video_colorspace=true` 快速通道，实时顺滑且色彩准确。
   - **DoVi Profile 5**（IPTPQc2，`colorlevels == "full"`）：自动走 `hwdec=auto-copy` + FFmpeg 轻量 `libplacebo` 滤镜（`apply_dolbyvision=true:tonemapping=hable:upscaler=bilinear:downscaler=bilinear:dithering=none:deband=false:peak_detect=false`）并采用关键帧预览，彻底消除荧光绿/发紫与整 GOP 卡顿；若环境不支持 Vulkan/`libplacebo` 则自动平滑禁用 DoVi P5 缩略图。
 
-### 3. 脚本稳定性、安全与启动优化
+### 4. 脚本稳定性、安全与启动优化
 
 | 模块 | 修复与优化内容 |
 | :--- | :--- |
@@ -87,7 +94,7 @@
 | | `Ctrl+d` / `Ctrl+D` | 开/关弹幕显示 / 打开弹幕综合菜单 |
 | **画质与 HDR** | `h` / `Alt+h` / `Ctrl+h` / `Ctrl+T` | 切换 HDR 映射曲线 / 动态峰值 / HDR 直通 / 参考白（100/203 nits） |
 | | `D` / `C` / `Alt+i` | 开/关去色带 / 自动去黑边 / 切换帧插值（`no` / `yes` / `motion`） |
-| | `Alt+1` ~ `Alt+8` / `Ctrl+0` | 切换着色器预设（FSRCNNX / ravu-zoom / AnimeJaNai / Ani4K / Anime4K / NNEDI3） / 清空着色器 |
+| | `Alt+1` ~ `Alt+8` / `Ctrl+1` / `Ctrl+0` | 切换着色器预设（FSRCNNX / ArtCNN / AnimeJaNai / Ani4K / Anime4K / NNEDI3） / 开关 `CfL_Prediction` / 清空着色器 |
 | **截屏与导出** | `s` / `S` / `Ctrl+s` / `Ctrl+S` | 同源含字幕截屏 / 同源纯画面截屏 / 窗口实际截屏 / 框选裁切截屏 |
 | | `c` / `a` / `Ctrl+C` | 标记剪辑起止并导出片段 / 开关音频 / 清除标记 |
 | | `w` / `W` / `Ctrl+w` / `Ctrl+W` | 标记动图开始/结束时间 / 导出动图（含/不含字幕） |
