@@ -51,12 +51,17 @@
 - **默认预设升级为 `NNEDI3+` 并新增 `ArtCNN`**：
   - 默认启用 `profile=NNEDI3+`（`CfL_Prediction` + `nnedi3-nns64-win8x4` + `SSimDownscaler`），边缘导向插值自然忠实、无 AI 涂抹与幻觉，兼顾真人影视与动画。
   - 新增 `[ArtCNN]`（`ArtCNN_C4F16`，兼容 D3D11/Vulkan，`Alt+3` 快速切换）与 `[ArtCNN+]`（`ArtCNN_C4F32`，推荐 Vulkan）预设，并将旧 `[ravu-zoom]` 替换为轻量的 `[ravu-lite]`。
+- **修正 `SSimDownscaler` 前端缩小核**：按 `SSimDownscaler` 作者推荐将 `[HQ]` 中的 `dscale` 从带振铃的 `lanczos`（`dscale-antiring=0.5`）改为无振铃的 `mitchell`（`dscale-antiring=0`），避免 4K→2K 缩小时先引入振铃再叠加对比度锐化，画面更自然干净且略微省算力。
 - **着色器目录清理瘦身**：移除 57 个未引用或体积臃肿的旧变体与文档（如 `ravu-zoom` 8 MiB、`win8x6` 及未使用的 `Anime4K` 变体），`shaders/` 由 101 个文件（17.5 MiB）精简至 47 个文件（4.7 MiB）。
 
-### 3. 彻底修复杜比视界缩略图发绿与卡顿
-- **分流处理（[thumbfast.lua](scripts/thumbfast.lua) & [thumbz.lua](osc-style/ModernGlass/thumbz.lua)）**：
+### 3. 彻底修复杜比视界与去黑边缩略图异常
+- **杜比视界分流处理（[thumbfast.lua](scripts/thumbfast.lua) & [thumbz.lua](osc-style/ModernGlass/thumbz.lua)）**：
   - **DoVi Profile 7 / 8.1**（`colormatrix == "dolbyvision"` + `colorlevels == "limited"`，带标准 HDR10 基层）：走 GPU 硬解 + `scale` + `overlay-add video_colorspace=true` 快速通道，实时顺滑且色彩准确。
   - **DoVi Profile 5**（IPTPQc2，`colorlevels == "full"`）：自动走 `hwdec=auto-copy` + FFmpeg 轻量 `libplacebo` 滤镜（`apply_dolbyvision=true:tonemapping=hable:upscaler=bilinear:downscaler=bilinear:dithering=none:deband=false:peak_detect=false`）并采用关键帧预览，彻底消除荧光绿/发紫与整 GOP 卡顿；若环境不支持 Vulkan/`libplacebo` 则自动平滑禁用 DoVi P5 缩略图。
+- **修复开启去黑边（`C` / `video-crop`）后缩略图黑框无法显示（[thumbfast.lua](scripts/thumbfast.lua)）**：
+  - 修复 2.39:1 裁切算出奇数高度（如 `200×83`）时在 4:2:0 格式下 `pad` 位于 `format=bgra` 前导致 FFmpeg `-22` 滤镜崩溃的问题（缩略图尺寸强制偶对齐并将 `format=bgra` 前移至 `pad` 之前）。
+  - 修复裁切重建子进程时 Windows 命名管道/临时文件抢占与旧进程退出回调覆盖状态的问题（引入递增世代号隔离）。
+  - 同步转发 `video-crop` 到缩略图 `crop` 滤镜，去黑边后缩略图同样精准无黑边。
 
 ### 4. 脚本稳定性、安全与启动优化
 

@@ -213,6 +213,7 @@ local filters_all = {["hflip"]=true, ["vflip"]=true, ["lavfi-crop"]=true, ["crop
 
 local last_vf_reset = ""
 local last_vf_runtime = ""
+local last_video_crop = ""
 
 local last_rotate = 0
 
@@ -308,18 +309,40 @@ end
 
 local unique = mp.utils.getpid()
 
-options.socket = options.socket .. unique
-options.thumbnail = options.thumbnail .. unique
+local socket_base = options.socket .. unique
+local thumbnail_base = options.thumbnail .. unique
+local spawn_gen = 0
+local tracked_thumbs = {}
 
-if options.direct_io then
-    if os_name == "windows" then
-        winapi.socket_wc = winapi.MultiByteToWideChar("\\\\.\\pipe\\" .. options.socket)
-    end
+local function update_ipc_paths()
+    options.socket = spawn_gen == 0 and socket_base or (socket_base .. "_" .. spawn_gen)
+    options.thumbnail = spawn_gen == 0 and thumbnail_base or (thumbnail_base .. "_" .. spawn_gen)
+    script_written = false
+    if options.direct_io then
+        if os_name == "windows" then
+            winapi.socket_wc = winapi.MultiByteToWideChar("\\\\.\\pipe\\" .. options.socket)
+        end
 
-    if winapi.socket_wc == "" then
-        options.direct_io = false
+        if winapi.socket_wc == "" then
+            options.direct_io = false
+        end
     end
 end
+
+local function cleanup_thumb_files(thumb_path, sock_path)
+    if thumb_path then
+        os.remove(thumb_path)
+        os.remove(thumb_path .. ".bgra")
+        os.remove(thumb_path .. ".tmp")
+        tracked_thumbs[thumb_path] = nil
+    end
+    if sock_path and os_name ~= "windows" then
+        os.remove(sock_path)
+        os.remove(sock_path .. ".run")
+    end
+end
+
+update_ipc_paths()
 
 local mpv_path = options.mpv_path
 
@@ -349,6 +372,20 @@ if mpv_path == "mpv" and os_name == "darwin" and unique then
     end
 end
 
+local function video_crop_filter()
+    local vc = properties["video-crop"]
+    if not vc or vc == "" then return "" end
+    local w, h, cx, cy = vc:match("^(%d+)x(%d+)%+(%d+)%+(%d+)$")
+    if w and h and cx and cy then
+        return "crop=w=" .. w .. ":h=" .. h .. ":x=" .. cx .. ":y=" .. cy
+    end
+    local cw, ch = vc:match("^(%d+)x(%d+)$")
+    if cw and ch then
+        return "crop=w=" .. cw .. ":h=" .. ch
+    end
+    return ""
+end
+
 local function vf_string(filters, full)
     local vf = ""
     local vf_table = properties["vf"]
@@ -369,14 +406,16 @@ local function vf_string(filters, full)
     end
 
     if full then
+        local vc_filter = video_crop_filter()
+        local vc_prefix = vc_filter ~= "" and (vc_filter .. ",") or ""
         if dovi_p5 and options.dovi_p5_libplacebo and not libplacebo_failed then
-            vf = vf .. "lavfi=[libplacebo=w=" .. effective_w .. ":h=" .. effective_h .. par
+            vf = vf .. "lavfi=[" .. vc_prefix .. "libplacebo=w=" .. effective_w .. ":h=" .. effective_h .. par
                 .. ":apply_dolbyvision=true:tonemapping=hable:peak_detect=false"
                 .. ":upscaler=bilinear:downscaler=bilinear:dithering=none:deband=false:antiringing=0"
                 .. ":color_primaries=bt709:color_trc=iec61966-2-1:colorspace=gbr:range=full:format=bgra"
                 .. ",pad=w=" .. effective_w .. ":h=" .. effective_h .. ":x=-1:y=-1,format=bgra]"
         else
-            vf = vf.."scale=w="..effective_w..":h="..effective_h..par..",pad=w="..effective_w..":h="..effective_h..":x=-1:y=-1,format=bgra"
+            vf = vf .. vc_prefix .. "scale=w=" .. effective_w .. ":h=" .. effective_h .. par .. ",format=bgra,pad=w=" .. effective_w .. ":h=" .. effective_h .. ":x=-1:y=-1"
         end
     end
 
@@ -405,11 +444,11 @@ local function calc_dimensions()
     local scale = properties["display-hidpi-scale"] or 1
 
     if width / height > options.max_width / options.max_height then
-        effective_w = math.floor(options.max_width * scale + 0.5)
-        effective_h = math.floor(height / width * effective_w + 0.5)
+        effective_w = math.max(2, math.floor((options.max_width * scale) / 2 + 0.5) * 2)
+        effective_h = math.max(2, math.floor((height / width * effective_w) / 2 + 0.5) * 2)
     else
-        effective_h = math.floor(options.max_height * scale + 0.5)
-        effective_w = math.floor(width / height * effective_h + 0.5)
+        effective_h = math.max(2, math.floor((options.max_height * scale) / 2 + 0.5) * 2)
+        effective_w = math.max(2, math.floor((width / height * effective_h) / 2 + 0.5) * 2)
     end
 
     local v_par = properties["video-out-params"] and properties["video-out-params"]["par"] or 1
@@ -475,8 +514,7 @@ local function remove_thumbnail_files()
         file = nil
         file_bytes = 0
     end
-    os.remove(options.thumbnail)
-    os.remove(options.thumbnail..".bgra")
+    cleanup_thumb_files(options.thumbnail, options.socket)
 end
 
 local activity_timer
@@ -500,7 +538,20 @@ local function spawn(time)
         path = open_filename
     end
 
+    if file then
+        file:close()
+        file = nil
+        file_bytes = 0
+    end
+    spawn_gen = spawn_gen + 1
+    update_ipc_paths()
     remove_thumbnail_files()
+    tracked_thumbs[options.thumbnail] = options.socket
+    real_w, real_h = nil, nil
+    last_real_w, last_real_h = nil, nil
+    local my_gen = spawn_gen
+    local my_thumb = options.thumbnail
+    local my_sock = options.socket
 
     local vid = properties["vid"]
     has_vid = vid or 0
@@ -586,6 +637,10 @@ local function spawn(time)
 
     subprocess(args, true,
         function(success, result)
+            if my_gen ~= spawn_gen then
+                cleanup_thumb_files(my_thumb, my_sock)
+                return
+            end
             if spawn_waiting and (success == false or (result.status ~= 0 and result.status ~= -2)) then
                 spawned = false
                 spawn_waiting = false
@@ -872,6 +927,7 @@ local function watch_changes()
     calc_dimensions()
 
     local vf_reset = vf_string(filters_reset)
+    local video_crop = properties["video-crop"] or ""
     local rotate = properties["video-rotate"] or 0
     update_colorspace_flags()
     local colorspace_changed = dovi_p5 ~= last_dovi_p5 or rtx_hdr ~= last_rtx_hdr
@@ -879,6 +935,7 @@ local function watch_changes()
     local resized = old_w ~= effective_w or
         old_h ~= effective_h or
         last_vf_reset ~= vf_reset or
+        last_video_crop ~= video_crop or
         (last_rotate % 180) ~= (rotate % 180) or
         par ~= last_par or
         colorspace_changed
@@ -897,8 +954,11 @@ local function watch_changes()
             run("quit")
             clear()
             spawned = false
+            real_w, real_h = nil, nil
+            last_real_w, last_real_h = nil, nil
             if not disabled then
                 spawn(seek_time or mp.get_property_number("time-pos", 0))
+                info(effective_w, effective_h)
                 file_timer:resume()
             end
         else
@@ -916,6 +976,7 @@ local function watch_changes()
     end
 
     last_vf_reset = vf_reset
+    last_video_crop = video_crop
     last_rotate = rotate
     last_par = par
     last_has_vid = has_vid
@@ -924,6 +985,7 @@ local function watch_changes()
 
     if not spawned and not disabled and options.spawn_first and resized then
         spawn(mp.get_property_number("time-pos", 0))
+        info(effective_w, effective_h)
         file_timer:resume()
     end
 end
@@ -973,11 +1035,13 @@ local function sync_changes(prop, val)
 end
 
 local function file_load()
+    if spawned then run("quit") end
     clear()
     spawned = false
     real_w, real_h = nil, nil
     last_real_w, last_real_h = nil, nil
     last_seek_time = nil
+    last_video_crop = properties["video-crop"] or ""
     rtx_hdr = false
     dovi_p5 = false
     last_rtx_hdr = false
@@ -995,9 +1059,8 @@ end
 local function shutdown()
     run("quit")
     remove_thumbnail_files()
-    if os_name ~= "windows" then
-        os.remove(options.socket)
-        os.remove(options.socket..".run")
+    for thumb_path, sock_path in pairs(tracked_thumbs) do
+        cleanup_thumb_files(thumb_path, sock_path)
     end
 end
 
@@ -1018,6 +1081,7 @@ mp.observe_property("display-hidpi-scale", "native", update_property_dirty)
 mp.observe_property("video-out-params", "native", update_property_dirty)
 mp.observe_property("video-params", "native", update_property_dirty)
 mp.observe_property("vf", "native", update_property_dirty)
+mp.observe_property("video-crop", "string", update_property_dirty)
 mp.observe_property("tone-mapping", "native", update_property_dirty)
 mp.observe_property("cache", "native", update_property)
 mp.observe_property("demuxer-via-network", "native", update_property)
