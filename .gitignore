@@ -1,0 +1,15 @@
+*.log
+*.xml
+*.txt
+config.json
+
+cache/
+state/
+files/
+playlists/
+
+scripts/webtorrent.js
+
+# Large Noto CJK fonts are fetched automatically during GitHub Actions release builds
+fonts/NotoSansCJK-Bold.ttc
+fonts/NotoSerifCJK-Bold.ttc

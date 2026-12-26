@@ -1,0 +1,323 @@
+name: Build & Release MPV Bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      mpv_source:
+        description: "MPV Windows 构建来源"
+        type: choice
+        default: dyphire
+        options:
+          - dyphire
+          - shinchiro
+      arch:
+        description: "目标架构（x86_64 兼容全部 64 位 CPU；x86_64-v3 需支持 AVX2）"
+        type: choice
+        default: both
+        options:
+          - both
+          - x86_64-v3
+          - x86_64
+      include_ffmpeg:
+        description: "是否一并打包 ffmpeg.exe（体积约增加 30MB）"
+        type: boolean
+        default: false
+      tag_name:
+        description: "自定义 Release Tag（留空则自动生成 mpv_config-YYYY.MM.DD）"
+        type: string
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+      - "mpv_config-*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y p7zip-full unzip jq curl luajit rsync
+
+      - name: Validate Lua scripts & JSON syntax
+        run: |
+          set -euo pipefail
+          echo "Checking manager.json..."
+          jq empty manager.json
+          echo "Checking Lua syntax across scripts/ and osc-style/..."
+          find scripts osc-style -name '*.lua' -print0 | while IFS= read -r -d '' f; do
+            luajit -bl "$f" > /dev/null
+          done
+          echo "All Lua scripts and JSON files passed syntax checks."
+
+      - name: Resolve release metadata & upstream assets
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MPV_SOURCE: ${{ inputs.mpv_source || 'dyphire' }}
+          ARCH_INPUT: ${{ inputs.arch || 'both' }}
+          INCLUDE_FFMPEG: ${{ inputs.include_ffmpeg || 'false' }}
+          CUSTOM_TAG: ${{ inputs.tag_name || '' }}
+        run: |
+          set -euo pipefail
+
+          DATE_STR=$(TZ='Asia/Shanghai' date +'%Y.%m.%d')
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+          elif [[ -n "${CUSTOM_TAG}" ]]; then
+            TAG_NAME="${CUSTOM_TAG}"
+          else
+            TAG_NAME="mpv_config-${DATE_STR}"
+          fi
+
+          if [[ "${MPV_SOURCE}" == "shinchiro" ]]; then
+            MPV_REPO="shinchiro/mpv-winbuild-cmake"
+          else
+            MPV_REPO="dyphire/mpv-winbuild"
+          fi
+
+          fetch_release() {
+            curl -fsSL \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$1/releases/latest"
+          }
+
+          MPV_JSON=$(fetch_release "${MPV_REPO}")
+          UOSC_JSON=$(fetch_release "tomasklaen/uosc")
+          UMPV_JSON=$(fetch_release "zhongfly/umpv-go")
+          ALASS_JSON=$(fetch_release "kaegi/alass")
+          DISPLAY_JSON=$(fetch_release "dyphire/mpv-display-plugin")
+
+          MPV_TAG=$(echo "${MPV_JSON}" | jq -r '.tag_name')
+          MPV_URL_PAGE=$(echo "${MPV_JSON}" | jq -r '.html_url')
+          UOSC_TAG=$(echo "${UOSC_JSON}" | jq -r '.tag_name')
+          UMPV_TAG=$(echo "${UMPV_JSON}" | jq -r '.tag_name')
+          ALASS_TAG=$(echo "${ALASS_JSON}" | jq -r '.tag_name')
+          DISPLAY_TAG=$(echo "${DISPLAY_JSON}" | jq -r '.tag_name')
+
+          UOSC_ZIP_URL=$(echo "${UOSC_JSON}" | jq -r '.assets[] | select(.name == "uosc.zip") | .browser_download_url' | head -n1)
+          UMPV_ZIP_URL=$(echo "${UMPV_JSON}" | jq -r '.assets[] | select(.name | test("windows-amd64\\.zip$")) | .browser_download_url' | head -n1)
+          ALASS_ZIP_URL=$(echo "${ALASS_JSON}" | jq -r '.assets[] | select(.name | test("windows64\\.zip$")) | .browser_download_url' | head -n1)
+          DISPLAY_ZIP_URL=$(echo "${DISPLAY_JSON}" | jq -r '.assets[] | select(.name == "display.zip") | .browser_download_url' | head -n1)
+
+          echo "${MPV_JSON}" > /tmp/mpv_release.json
+
+          {
+            echo "date_str=${DATE_STR}"
+            echo "tag_name=${TAG_NAME}"
+            echo "mpv_repo=${MPV_REPO}"
+            echo "mpv_tag=${MPV_TAG}"
+            echo "mpv_url_page=${MPV_URL_PAGE}"
+            echo "uosc_tag=${UOSC_TAG}"
+            echo "umpv_tag=${UMPV_TAG}"
+            echo "alass_tag=${ALASS_TAG}"
+            echo "display_tag=${DISPLAY_TAG}"
+            echo "uosc_zip_url=${UOSC_ZIP_URL}"
+            echo "umpv_zip_url=${UMPV_ZIP_URL}"
+            echo "alass_zip_url=${ALASS_ZIP_URL}"
+            echo "display_zip_url=${DISPLAY_ZIP_URL}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Download shared Windows dependencies
+        env:
+          UOSC_ZIP_URL: ${{ steps.meta.outputs.uosc_zip_url }}
+          UMPV_ZIP_URL: ${{ steps.meta.outputs.umpv_zip_url }}
+          ALASS_ZIP_URL: ${{ steps.meta.outputs.alass_zip_url }}
+          DISPLAY_ZIP_URL: ${{ steps.meta.outputs.display_zip_url }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/deps/uosc /tmp/deps/umpv /tmp/deps/alass /tmp/deps/display
+
+          curl -fSL "${UOSC_ZIP_URL}" -o /tmp/deps/uosc.zip
+          unzip -q /tmp/deps/uosc.zip "scripts/uosc/bin/ziggy-windows.exe" -d /tmp/deps/uosc
+
+          curl -fSL "${UMPV_ZIP_URL}" -o /tmp/deps/umpv.zip
+          unzip -q /tmp/deps/umpv.zip -d /tmp/deps/umpv
+
+          curl -fSL "${ALASS_ZIP_URL}" -o /tmp/deps/alass.zip
+          unzip -q /tmp/deps/alass.zip -d /tmp/deps/alass
+
+          curl -fSL "${DISPLAY_ZIP_URL}" -o /tmp/deps/display.zip
+          unzip -q /tmp/deps/display.zip -d /tmp/deps/display
+
+          mkdir -p /tmp/deps/fonts
+          curl -fSL "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTC/NotoSansCJK-Bold.ttc" -o /tmp/deps/fonts/NotoSansCJK-Bold.ttc
+          curl -fSL "https://github.com/notofonts/noto-cjk/raw/main/Serif/OTC/NotoSerifCJK-Bold.ttc" -o /tmp/deps/fonts/NotoSerifCJK-Bold.ttc
+
+      - name: Assemble and pack Windows bundles
+        env:
+          DATE_STR: ${{ steps.meta.outputs.date_str }}
+          ARCH_INPUT: ${{ inputs.arch || 'both' }}
+          INCLUDE_FFMPEG: ${{ inputs.include_ffmpeg || 'false' }}
+        run: |
+          set -euo pipefail
+          mkdir -p release_assets
+
+          if [[ "${ARCH_INPUT}" == "both" ]]; then
+            ARCH_LIST=("x86_64" "x86_64-v3")
+          else
+            ARCH_LIST=("${ARCH_INPUT}")
+          fi
+
+          UMPV_BIN=$(find /tmp/deps/umpv -iname 'umpv.exe' | head -n1)
+          ALASS_BIN=$(find /tmp/deps/alass -iname 'alass*.exe' | head -n1)
+          DISPLAY_DLL=$(find /tmp/deps/display -iname 'display-info.dll' | head -n1)
+          ZIGGY_BIN="/tmp/deps/uosc/scripts/uosc/bin/ziggy-windows.exe"
+
+          for ARCH in "${ARCH_LIST[@]}"; do
+            echo "=== Building bundle for ${ARCH} ==="
+            MPV_URL=$(jq -r --arg a "${ARCH}" '.assets[] | select(.name | test("^mpv-" + $a + "-[0-9].*\\.7z$")) | .browser_download_url' /tmp/mpv_release.json | head -n1)
+            if [[ -z "${MPV_URL}" ]]; then
+              echo "ERROR: Could not find mpv archive for arch ${ARCH}"
+              exit 1
+            fi
+
+            STAGE="/tmp/stage-${ARCH}"
+            rm -rf "${STAGE}"
+            mkdir -p "${STAGE}/portable_config"
+
+            curl -fSL "${MPV_URL}" -o "/tmp/mpv-${ARCH}.7z"
+            7z x -y "/tmp/mpv-${ARCH}.7z" -o"${STAGE}" > /dev/null
+
+            # Optional FFmpeg binary
+            if [[ "${INCLUDE_FFMPEG}" == "true" ]]; then
+              FFMPEG_URL=$(jq -r --arg a "${ARCH}" '.assets[] | select(.name | test("^ffmpeg-" + $a + "-.*\\.7z$")) | .browser_download_url' /tmp/mpv_release.json | head -n1)
+              if [[ -n "${FFMPEG_URL}" ]]; then
+                mkdir -p "/tmp/ffmpeg-${ARCH}"
+                curl -fSL "${FFMPEG_URL}" -o "/tmp/ffmpeg-${ARCH}.7z"
+                7z x -y "/tmp/ffmpeg-${ARCH}.7z" -o"/tmp/ffmpeg-${ARCH}" > /dev/null
+                FFMPEG_BIN=$(find "/tmp/ffmpeg-${ARCH}" -iname 'ffmpeg.exe' | head -n1)
+                if [[ -n "${FFMPEG_BIN}" ]]; then
+                  cp -f "${FFMPEG_BIN}" "${STAGE}/ffmpeg.exe"
+                fi
+              fi
+            fi
+
+            # Copy helper binaries to root alongside mpv.exe
+            [[ -n "${UMPV_BIN}" ]] && cp -f "${UMPV_BIN}" "${STAGE}/umpv.exe"
+            [[ -n "${ALASS_BIN}" ]] && cp -f "${ALASS_BIN}" "${STAGE}/alass.exe"
+
+            # Copy portable_config (excluding git metadata, CI, archive, and large docs screenshots)
+            rsync -a \
+              --exclude='.git/' \
+              --exclude='.github/' \
+              --exclude='.gitignore' \
+              --exclude='.gitattributes' \
+              --exclude='archive/' \
+              --exclude='release_assets/' \
+              --exclude='scripts/file-browser/screenshots/' \
+              --exclude='scripts/simple-mpv-webui/screenshots/' \
+              ./ "${STAGE}/portable_config/"
+
+            # Bundle ziggy-windows.exe for uosc, latest display-info.dll, and official Noto CJK fonts
+            mkdir -p "${STAGE}/portable_config/scripts/uosc/bin" "${STAGE}/portable_config/fonts"
+            cp -f "${ZIGGY_BIN}" "${STAGE}/portable_config/scripts/uosc/bin/ziggy-windows.exe"
+            [[ -n "${DISPLAY_DLL}" ]] && cp -f "${DISPLAY_DLL}" "${STAGE}/portable_config/scripts/display-info.dll"
+            cp -f /tmp/deps/fonts/NotoSansCJK-Bold.ttc "${STAGE}/portable_config/fonts/"
+            cp -f /tmp/deps/fonts/NotoSerifCJK-Bold.ttc "${STAGE}/portable_config/fonts/"
+
+            # Pre-create runtime directories so mpv.log / watch_history / persistent_config work immediately
+            mkdir -p "${STAGE}/portable_config/files" "${STAGE}/portable_config/cache"
+            cp -f README.md "${STAGE}/README.md"
+
+            # Verify core layout
+            test -f "${STAGE}/mpv.exe"
+            test -f "${STAGE}/portable_config/mpv.conf"
+            test -f "${STAGE}/portable_config/scripts/uosc/bin/ziggy-windows.exe"
+
+            ARCHIVE_NAME="mpv_config-${ARCH}-${DATE_STR}.7z"
+            (cd "${STAGE}" && 7z a -t7z -mx=9 -mmt=on "${GITHUB_WORKSPACE}/release_assets/${ARCHIVE_NAME}" .) > /dev/null
+            ls -lh "release_assets/${ARCHIVE_NAME}"
+          done
+
+          (cd release_assets && sha256sum *.7z > SHA256SUMS.txt)
+          cat release_assets/SHA256SUMS.txt
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mpv-config-bundles-${{ steps.meta.outputs.date_str }}
+          path: release_assets/*
+          retention-days: 14
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          DATE_STR: ${{ steps.meta.outputs.date_str }}
+          MPV_REPO: ${{ steps.meta.outputs.mpv_repo }}
+          MPV_TAG: ${{ steps.meta.outputs.mpv_tag }}
+          MPV_URL_PAGE: ${{ steps.meta.outputs.mpv_url_page }}
+          UOSC_TAG: ${{ steps.meta.outputs.uosc_tag }}
+          UMPV_TAG: ${{ steps.meta.outputs.umpv_tag }}
+          ALASS_TAG: ${{ steps.meta.outputs.alass_tag }}
+          DISPLAY_TAG: ${{ steps.meta.outputs.display_tag }}
+          INCLUDE_FFMPEG: ${{ inputs.include_ffmpeg || 'false' }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os, pathlib
+
+          date_str = os.environ["DATE_STR"]
+          mpv_repo = os.environ["MPV_REPO"]
+          mpv_tag = os.environ["MPV_TAG"]
+          mpv_url = os.environ["MPV_URL_PAGE"]
+          uosc_tag = os.environ["UOSC_TAG"]
+          umpv_tag = os.environ["UMPV_TAG"]
+          alass_tag = os.environ["ALASS_TAG"]
+          display_tag = os.environ["DISPLAY_TAG"]
+          include_ffmpeg = os.environ["INCLUDE_FFMPEG"] == "true"
+          checksums = pathlib.Path("release_assets/SHA256SUMS.txt").read_text(encoding="utf-8").strip()
+          ffmpeg_note = "已内置" if include_ffmpeg else "未内置（请自行安装并加入环境变量或放入 mpv.exe 同目录）"
+
+          notes = f"""## Windows MPV 整合包（{date_str}）
+
+          > **说明**：解压即可使用（`portable_config` 便携配置模式）。如从旧版升级，请全新解压不要直接覆盖。
+
+          ### 包含组件版本
+          - **mpv**：[`{mpv_repo}@{mpv_tag}`]({mpv_url})
+          - **uosc ziggy**：`{uosc_tag}`（已内置 `portable_config/scripts/uosc/bin/ziggy-windows.exe`）
+          - **umpv**（单实例模式）：`{umpv_tag}`
+          - **alass**（字幕自动时间轴同步）：`{alass_tag}`
+          - **display-info.dll**（Windows 显示器信息与系统 HDR 切换）：`{display_tag}`
+          - **Noto CJK 字体**：自动拉取自 Google 官方 `notofonts/noto-cjk`（`NotoSansCJK-Bold.ttc` / `NotoSerifCJK-Bold.ttc`）
+          - **ffmpeg.exe**：{ffmpeg_note}
+
+          ### 核心优化亮点
+          - **默认关闭运动估计补帧（`interpolation=motion`）**：保留最原始的帧率与观影体验，减少显卡开销；如需插帧可在 `mpv.conf` 按需取消注释。
+          - **修复杜比视界 Profile 5 缩略图发绿**：`thumbfast.lua` / `thumbz.lua` 对 `colormatrix == "dolbyvision"` 改用 `libplacebo` RPU 重塑滤镜，不支持时自动平滑回退禁用。
+          - **修复多项脚本与配置缺陷**：修复 `trackselect` 全局规则被清空、`sponsorblock_minimal` 误伤本地文件卡死、`hdr-mode` 对比度属性拼写与 10 秒超时、`delete-current-file` 中文路径失效、`slicing_copy` FFmpeg 7+ 兼容、`sub_export`/`mpv-animated` 异步化与防注入、`webui` 默认关闭避免局域网无鉴权暴露、`mpv.conf` 条件组冲突及 `input.conf` 菜单勾选状态。
+
+          ### 架构选择
+          - `x86_64-v3`：推荐大多数 2015 年后支持 AVX2 的 Intel/AMD 64 位处理器
+          - `x86_64`：通用 64 位兼容版本
+
+          ### SHA256 校验
+          ```
+          {checksums}
+          ```
+          """
+          pathlib.Path("/tmp/release_notes.md").write_text(notes.strip() + "\n", encoding="utf-8")
+          PY
+
+          if gh release view "${TAG_NAME}" > /dev/null 2>&1; then
+            gh release edit "${TAG_NAME}" \
+              --title "${TAG_NAME}" \
+              --notes-file /tmp/release_notes.md
+            gh release upload "${TAG_NAME}" release_assets/* --clobber
+          else
+            gh release create "${TAG_NAME}" release_assets/* \
+              --target "${GITHUB_SHA}" \
+              --title "${TAG_NAME}" \
+              --notes-file /tmp/release_notes.md
+          fi
