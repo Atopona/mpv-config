@@ -447,7 +447,7 @@ end
 
 local function is_dovi_p5()
     local vp = props["video-params"]
-    return vp and vp.colormatrix == "dolbyvision" or false
+    return vp and vp.colormatrix == "dolbyvision" and vp.colorlevels == "full" or false
 end
 
 local function tone_map_active()
@@ -493,7 +493,7 @@ local function build_vf(sz)
     -- Dolby Vision Profile 5 (IPTPQc2) requires libplacebo RPU reshaping to avoid green/purple tints
     if is_dovi_p5() and not no_libplacebo then
         chain[#chain + 1] = string.format(
-            "libplacebo=w=%d:h=%d:apply_dolbyvision=true:tonemapping=auto:peak_detect=false:downscaler=bilinear:color_primaries=bt709:color_trc=iec61966-2-1:colorspace=gbr:range=full:format=bgra",
+            "libplacebo=w=%d:h=%d:apply_dolbyvision=true:tonemapping=hable:peak_detect=false:upscaler=bilinear:downscaler=bilinear:dithering=none:deband=false:antiringing=0:color_primaries=bt709:color_trc=iec61966-2-1:colorspace=gbr:range=full:format=bgra",
             sw, sh)
         return "lavfi=[" .. table.concat(chain, ",") .. "]"
     end
@@ -772,7 +772,9 @@ local copy_variants = {
 }
 
 local function renderer_hwdec()
-    if is_dovi_p5() and not no_libplacebo then return "no" end
+    if is_dovi_p5() and not no_libplacebo then
+        return o.hwdec == "no" and "no" or "auto-copy"
+    end
     if o.hwdec ~= "auto" then return o.hwdec end
     local p = props["video-out-params"]
     if p.w * p.h < 1920 * 1080 then return "no" end
@@ -1197,7 +1199,7 @@ end
 local function params_key(p)
     if not p then return "" end
     local parts = {}
-    for _, k in ipairs({"w", "h", "dw", "dh", "rotate", "gamma", "colormatrix", "crop-x", "crop-y", "crop-w", "crop-h"}) do
+    for _, k in ipairs({"w", "h", "dw", "dh", "rotate", "gamma", "colormatrix", "colorlevels", "crop-x", "crop-y", "crop-w", "crop-h"}) do
         parts[#parts + 1] = tostring(p[k])
     end
     return table.concat(parts, ",")

@@ -371,7 +371,8 @@ local function vf_string(filters, full)
     if full then
         if dovi_p5 and options.dovi_p5_libplacebo and not libplacebo_failed then
             vf = vf .. "lavfi=[libplacebo=w=" .. effective_w .. ":h=" .. effective_h .. par
-                .. ":apply_dolbyvision=true:tonemapping=auto:peak_detect=false:downscaler=bilinear"
+                .. ":apply_dolbyvision=true:tonemapping=hable:peak_detect=false"
+                .. ":upscaler=bilinear:downscaler=bilinear:dithering=none:deband=false:antiringing=0"
                 .. ":color_primaries=bt709:color_trc=iec61966-2-1:colorspace=gbr:range=full:format=bgra"
                 .. ",pad=w=" .. effective_w .. ":h=" .. effective_h .. ":x=-1:y=-1,format=bgra]"
         else
@@ -422,7 +423,9 @@ end
 local function update_colorspace_flags()
     local vp = properties["video-params"]
     local vop = properties["video-out-params"]
-    dovi_p5 = (vp and vp["colormatrix"] == "dolbyvision") or false
+    -- Profile 5 (IPTPQc2) has colormatrix=="dolbyvision" with colorlevels=="full".
+    -- Profile 7/8.1 (HDR10 base layer + DoVi RPU) has colorlevels=="limited" and works natively on the fast scale + video_colorspace path.
+    dovi_p5 = (vp and vp["colormatrix"] == "dolbyvision" and vp["colorlevels"] == "full") or false
     rtx_hdr = (vp and vp["gamma"] == "bt.1886" and vop and vop["gamma"] ~= "bt.1886") or false
 end
 
@@ -511,8 +514,8 @@ local function spawn(time)
         "--start="..time, allow_fast_seek and "--hr-seek=no" or "--hr-seek=yes",
         "--gpu-dumb-mode=yes", "--dither-depth=no", "--hdr-compute-peak=no", "--target-colorspace-hint=no", "--profile=fast",
         "--ytdl-format=worst", "--demuxer-readahead-secs=0", "--demuxer-max-bytes=128KiB",
-        "--vd-lavc-skiploopfilter=all", "--vd-lavc-skipidct=all", "--vd-lavc-software-fallback=1", "--vd-lavc-fast", "--vd-lavc-threads=2",
-        "--hwdec="..((options.hwdec and not use_dovi_libplacebo) and "auto" or "no"),
+        "--vd-lavc-skiploopfilter=all", "--vd-lavc-skipidct=all", "--vd-lavc-software-fallback=1", "--vd-lavc-fast", "--vd-lavc-threads="..(use_dovi_libplacebo and "4" or "2"),
+        "--hwdec="..(options.hwdec and (use_dovi_libplacebo and "auto-copy" or "auto") or "no"),
         "--vf="..vf_string(filters_all, true), "--audio-pitch-correction=no", "--deinterlace=no",
         "--zimg-scaler=bilinear", "--zimg-fast=yes",
         "--video-rotate="..last_rotate,
@@ -735,7 +738,9 @@ seek_timer = mp.add_periodic_timer(seek_period, function()
         if seek_period_counter == 2 then
             if allow_fast_seek then
                 seek_timer:kill()
-                seek()
+                if not (dovi_p5 and options.dovi_p5_libplacebo and not libplacebo_failed) then
+                    seek()
+                end
             end
         else seek_period_counter = seek_period_counter + 1 end
     end
