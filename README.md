@@ -37,9 +37,9 @@
 
 ## 核心优化与修复（相对上游）
 
-### 1. 回归原始观影体验 & 低开销解码
+### 1. 回归原始观影体验 & 稳定解码
 - **默认关闭运动估计补帧**：注释 `profile=Tscale-motion`，默认不开启 `interpolation` 补帧，保持默认的 `video-sync=audio` 同步与源片原生帧率，保留电影感并保证最佳音频兼容性；如需插帧可按需在 `mpv.conf` 取消注释对应配置组。
-- **默认零拷贝硬解（`hwdec=auto-safe`）**：将默认硬解从 `auto-copy-safe` 调整为零拷贝的 `auto-safe`（D3D11 下走 `d3d11va`），消除 4K 10-bit 帧每帧往返系统内存的 `upload frame` 拷贝开销与尖峰，不影响任何 GLSL 着色器与缩略图预览。
+- **稳定优先的 `hwdec=auto-copy-safe`**：在 Windows + `gpu-next` + `d3d11` 组合下保持 `auto-copy-safe`（`d3d11va-copy`），规避零拷贝 `d3d11va` 在部分 N 卡驱动/Win11 下偶发的画面冻屏死锁（mpv #12154），同时开箱兼容 `C` 自动去黑边等 CPU 视频滤镜。
 - **更准确、低侵入的色彩与条件配置组**：
   - `[HDR]` 移除会清空用户滤镜的 `vf=""`，恢复符合 BT.2408 标准的默认 `203 nits` 参考白，避免高光过曝（随时可按 `Ctrl+T` 在 100/203 间切换）。
   - `[Deband]` 修正条件为 8-bit SDR（`average-bpp <= 12` 且 `max-luma <= 203`），不再误触 10-bit / HDR 源并与 `[HDR]` 互相覆盖状态。
@@ -132,7 +132,7 @@
 - **磁力链播放**：[TorrServer](https://github.com/YouROK/TorrServer/releases)
 
 ### 常见进阶微调
-- **使用 CPU 视频滤镜（如 `C` 自动去黑边 / `Alt+v` 去色块）**：零拷贝硬解（`hwdec=auto-safe`）不支持纯 CPU `vf` 滤镜，需要使用时可在右键菜单 **视频 → 切换解码方式** 临时切至 `auto-copy-safe`（或在 `mpv.conf` 中修改）。
+- **画面偶发冻屏排查**：若使用 `d3d11` 仍遇到偶发画面定格（多见于 Win11 DWM / N 卡驱动 / 游戏覆盖层冲突），可尝试在右键菜单关闭 `flip 模式`（或 `mpv.conf` 启用 `d3d11-flip=no`），或切换 `gpu-api=vulkan` + `hwdec=nvdec`，并关闭 NVIDIA App / RTSS 等覆盖层。
 - **按需启用 WebUI**：将 `script-opts/webui.conf` 改为 `disable=no`，建议同时配置 `htpasswd_path` 开启访问鉴权。
 - **Windows 音频免重采样**：影视音轨多为 48 kHz，建议在 Windows 播放设备属性中将默认格式设为 **24 位 48000 Hz**。
 - **N 卡防低载降频**：在 NVIDIA 控制面板「程序设置」中为 `mpv.exe` 单独配置「电源管理模式 = 最高性能优先 / 自适应」，可避免 24fps 低载时显卡频繁降频造成帧耗时抖动。
